@@ -1,0 +1,24 @@
+{
+  "name": "scrapping",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "type": "module",
+  "scripts": {},
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "devDependencies": {
+    "@playwright/test": "1.41.1",
+    "@types/jsdom": "21.1.6",
+    "@types/node": "20.11.10"
+  },
+  "dependencies": {
+    "@extractus/article-extractor": "8.0.5",
+    "jsdom": "24.0.0",
+    "playwright": "1.41.1",
+    "playwright-extra": "4.3.6",
+    "psl": "1.9.0",
+    "puppeteer-extra-plugin-stealth": "2.11.2"
+  }
+}
