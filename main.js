@@ -209,157 +209,280 @@
 // main()
 
 // **********************************Scraping 2 alternativa al primero, cumple la misma funcion en base a paginas similares**************************************
+import * as cheerio from 'cheerio';
+import Crawler from 'crawler';
+import { mkdir, appendFile } from 'fs/promises';
+import { URL } from 'url';
 
-import { mkdir, writeFile } from 'fs/promises';
-import { dirname } from 'node:path';
-import { chromium } from 'playwright-extra';
-import stealth from 'puppeteer-extra-plugin-stealth';
-
-chromium.use(stealth());
-
-let fileNumber = 1;
-let visitedUrls = new Set(); // Conjunto de URLs visitadas
-
-const scrapper = async (url) => {
-  if (visitedUrls.has(url) || !url.startsWith('http')) {
-    // Si la URL ya fue visitada o no es válida, retorna
-    return;
-  }
-
-  visitedUrls.add(url); // Agrega la URL al conjunto de visitadas
-
-  const browser = await chromium.launch({ headless: false });
-  const page = await browser.newPage();
-
-  // Intentar navegar a la URL y esperar hasta que todas las conexiones de red estén inactivas
-  try {
-    await page.goto(url, { waitUntil: 'networkidle' }); // Cambio 1: Esperar hasta que la página esté completamente cargada y todas las conexiones de red estén inactivas
-  } catch (error) {
-    console.error(`Error navigating to ${url}:`, error);
-    await browser.close(); // Cerrar el navegador en caso de error
-    return;
-  }
-
-  // Esperar explícitamente a que el contenido dinámico se cargue
-  try {
-    await page.waitForSelector('body', { timeout: 10000 }); // Cambio 2: Esperar a que el cuerpo de la página esté disponible
-  } catch (error) {
-    console.error(`Timeout waiting for body on ${url}:`, error);
-    await browser.close(); // Cerrar el navegador en caso de error
-    return;
-  }
-
-  let links;
-  try {
-    links = await page.evaluate(() => {
-      const anchors = document.querySelectorAll('a');
-
-      // Eliminar elementos innecesarios del DOM
-      document.querySelectorAll('script, style, nav, button, footer, .StripeShellTerminal,docs-navigation-list').forEach(el => el.remove());
-      document.querySelectorAll('button.CodeBlock-extralines').forEach(codeBlock => codeBlock.click());
-
-      // Extraer los enlaces de la página
-      return Array.from(anchors).map(anchor => anchor.href);
-    });
-  } catch (error) {
-    console.error(`Error executing page.evaluate() on ${url}:`, error);
-    await browser.close(); // Cerrar el navegador en caso de error
-    return;
-  }
-
-  links = [
-    ...new Set(
-      links
-        .filter(Boolean)
-        .map(link => {
-          try {
-            const url = new URL(link);
-            return url.origin + url.pathname;
-          } catch (err) {
-            return null;
-          }
-        })
-        .filter(Boolean)
-    )
-  ];
-
-  let content;
-  try {
-    content = await page.evaluate(() => {
-      const walkDOM = (node, func) => {
-        func(node);
-        node = node.firstChild;
-        while (node) {
-          walkDOM(node, func);
-          node = node.nextSibling;
-        }
-      };
-
-      const isBlockElement = (node) => {
-        const blockElements = [
-          'DIV','SCRIPT', 'P', 'H1', 'H2','ASIDE', 'H3', 'H4', 'H5', 'H6', 'UL', 'LI', 'PRE',
-          ,'NAV', 'P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'UL', 'LI', 'PRE',
-          'ADDRESS', 'BLOCKQUOTE', 'DL', 'FIELDSET', 'FORM', 'HR', 'TABLE', 'ARTICLE', 'CODE', 'SPAN', 'LABEL', 'A'
-        ];
-        return blockElements.includes(node.nodeName);
-      };
-
-      let textContent = '';
-      walkDOM(document.body, function (node) {
-        if (node.nodeType === Node.TEXT_NODE && node.textContent.trim() !== '') {
-          textContent += node.textContent + '\n';
-          if (node.parentNode && isBlockElement(node.parentNode)) {
-            textContent += '\n';
-          }
-        }
-      });
-
-      return textContent;
-    });
-  } catch (error) {
-    console.error(`Error executing page.evaluate() for content on ${url}:`, error);
-    await browser.close(); // Cerrar el navegador en caso de error
-    return;
-  }
-
-  const fileName = `out/${new URL(url).host}/${fileNumber}${new URL(url).pathname.replaceAll('/', '-')}`+'.txt';
-  const dir = dirname(fileName);
-
-  try {
-    await mkdir(dir, { recursive: true });
-    await writeFile(fileName, content);
-    fileNumber++;
-    console.log(`Scraped ${url}`);
-  } catch (error) {
-    console.error(`Error writing file ${fileName}:`, error);
-  } finally {
-    await page.close();
-    await browser.close();
-  }
-
-  return links;
-};
-
-const main = async () => {
-  const url = process.argv[2];
-  if (!url) {
-    console.error('Please provide a URL as a command-line argument.');
-    process.exit(1);
-  }
-
-  let links = await scrapper(url);
-
-  if (!Array.isArray(links)) return;
-
-  for await (const link of links) {
-    if (link) {
-      await scrapper(link);
+class WebScraper {
+    constructor() {
+        this.visitedUrls = new Set();
+        this.baseUrl = null;
+        this.crawler = null;
+        this.globalLineFrequency = {};
+        this.extractedTitles = new Set(); // Track unique titles
     }
-  }
-};
 
-main();
+    extractTitles($, element) {
+        const titleSelectors = [
+            // HTML heading tags
+            'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+            
+            // Tailwind specific title classes
+            '.text-2xl', '.text-xl', '.text-lg', '.text-md', 
+            '.font-bold', '.font-semibold',
+            
+            // Potential heading selectors
+            '[class*="text-"][class*="font-bold"]',
+            '[class*="text-"][class*="font-semibold"]',
+            
+            // Documentation specific selectors
+            '.prose h1', '.prose h2', '.prose h3', 
+            '.mdx-content h1', '.mdx-content h2', '.mdx-content h3',
+            
+            // Additional robust selectors
+            '[role="heading"]'
+        ].join(', ');
+        
+        const titles = [];
+        
+        $(titleSelectors, element).each((_, el) => {
+            const $el = $(el);
+            const headingText = $el.text().trim();
+            
+            // Evitar títulos muy cortos o vacíos
+            if (headingText && headingText.length > 2 && !this.extractedTitles.has(headingText)) {
+                this.extractedTitles.add(headingText);
+                titles.push(headingText);
+            }
+        });
 
+        return titles;
+    }
+
+    extractStructuredContent($, element) {
+        let content = '';
+        
+        // Selectores para tablas de contenido
+        const tocSelectors = [
+            '.table-of-contents', 
+            '.toc', 
+            '#table-of-contents', 
+            '#toc', 
+            '[class*="table-of-contents"]',
+            '[class*="toc"]',
+            'nav[aria-label="Table of contents"]',
+            'nav[aria-label="Table of Contents"]',
+            // Selectores específicos para diferentes frameworks y bibliotecas
+            '.sidebar-nav',
+            '.md-nav',
+            '.nav-list'
+        ];
+
+        // Extraer tabla de contenido
+        const tocElements = $(tocSelectors.join(', '));
+        if (tocElements.length > 0) {
+            content += "# Table of Contents\n";
+            
+            tocElements.find('a, li').each((_, el) => {
+                const $el = $(el);
+                const linkText = $el.text().trim();
+                const href = $el.attr('href');
+                
+                // Determinar la profundidad basada en el elemento padre
+                const depth = $el.parents().length;
+                const indentation = '  '.repeat(Math.min(depth, 3));
+                
+                if (linkText) {
+                    // Si hay un href, agregar el enlace. Si no, solo el texto
+                    if (href) {
+                        content += `${indentation}- [${linkText}](${href})\n`;
+                    } else {
+                        content += `${indentation}- ${linkText}\n`;
+                    }
+                }
+            });
+            
+            content += "\n---\n\n";  // Separador después de la tabla de contenido
+        }
+        
+        // Extraer títulos
+        const titles = this.extractTitles($, element);
+        titles.forEach(title => {
+            content += `\n# ${title}\n`;
+        });
+
+        // Extraer otro contenido
+        element.find('*').each((_, el) => {
+            const $el = $(el);
+            
+            if ($el.is('pre, code')) {
+                const codeText = $el.text().trim();
+                if (codeText) {
+                    content += `\n\`\`\`\n${codeText}\n\`\`\`\n`;
+                }
+            }
+            else if ($el.is('p')) {
+                const paragraphText = $el.text().trim();
+                if (paragraphText) {
+                    content += `\n${paragraphText}\n`;
+                }
+            }
+            else if ($el.is('li')) {
+                const listItemText = $el.text().trim();
+                if (listItemText) {
+                    content += `\n- ${listItemText}\n`;
+                }
+            }
+        });
+
+        return content
+            .replace(/\n{3,}/g, '\n\n')
+            .trim();
+    }
+
+    async initializeCrawler() {
+        this.crawler = new Crawler({
+            maxConnections: 3,
+            rateLimit: 1000,
+            skipDuplicates: true,
+            jQuery: false,  // Deshabilitar jQuery nativo
+            callback: async (error, res, done) => {
+                if (error) {
+                    console.error(`Error crawling ${res.options.url}:`, error);
+                    done();
+                    return;
+                }
+
+                const url = res.options.url;
+                if (!url.startsWith(this.baseUrl)) {
+                    done();
+                    return;
+                }
+
+                // Usar Cheerio para parsear HTML
+                let $ = null;
+                try {
+                    $ = cheerio.load(res.body || '');
+                } catch (parseError) {
+                    console.error(`Error parsing HTML for ${url}:`, parseError);
+                    done();
+                    return;
+                }
+
+                // Verificar si es contenido HTML
+                if (!$.html() || $.html().trim() === '') {
+                    console.log(`No HTML content found for ${url}`);
+                    done();
+                    return;
+                }
+
+                // Remover elementos no deseados con más selectores
+                $('script, style, nav, footer, .navigation, .menu, .sidebar, .toc, #sidebar, #toc, .code-example').remove();
+
+                // Mejorar la selección del contenido principal
+                const mainContentSelectors = [
+                    '#docs-content', 
+                    '.content', 
+                    '.main-content', 
+                    'article', 
+                    'main', 
+                    '.documentation', 
+                    '[class*="prose"]',
+                    '.mdx-content'
+                ].join(', ');
+
+                let content = '';
+                const mainContent = $(mainContentSelectors);
+                
+                if (mainContent.length > 0) {
+                    content = this.extractStructuredContent($, mainContent);
+                } else {
+                    // Si no hay contenedor principal, extraer del body
+                    content = this.extractStructuredContent($, $('body'));
+                }
+
+                if (!content.trim()) {
+                    console.log(`No content extracted from ${url}`);
+                    done();
+                    return;
+                }
+
+                try {
+                    const baseDir = `out/${new URL(this.baseUrl).hostname}`;
+                    await mkdir(baseDir, { recursive: true });
+
+                    const fileName = `${baseDir}/content.txt`;
+                    const formattedContent = `URL: ${url}\n\n${content}\n\n${'='.repeat(50)}\n`;
+
+                    await appendFile(fileName, formattedContent);
+                    console.log(`Scraped ${url} and appended to ${fileName}`);
+
+                    // Procesar nuevos enlaces
+                    $('a').each((_, element) => {
+                        const href = $(element).attr('href');
+                        if (!href) return;
+
+                        try {
+                            const fullUrl = new URL(href, url).href;
+                            if (fullUrl.startsWith(this.baseUrl) && 
+                                !this.visitedUrls.has(fullUrl) &&
+                                !fullUrl.match(/\.(pdf|jpg|jpeg|png|gif|css|js)$/i) &&
+                                !fullUrl.includes('#') &&
+                                !fullUrl.includes('?')) {
+                                this.visitedUrls.add(fullUrl);
+                                this.crawler.queue(fullUrl);
+                            }
+                        } catch (e) {
+                            // Ignorar URLs inválidas
+                        }
+                    });
+                } catch (writeError) {
+                    console.error(`Error writing content for ${url}:`, writeError);
+                }
+
+                done();
+            }
+        });
+
+        return this.crawler;
+    }
+
+    async scrape(url) {
+        this.baseUrl = url.endsWith('/') ? url : url + '/';
+        this.visitedUrls.add(this.baseUrl);
+        
+        const crawler = await this.initializeCrawler();
+        crawler.queue(this.baseUrl);
+
+        return new Promise((resolve) => {
+            crawler.on('drain', () => {
+                console.log('Crawling completed');
+                console.log('Unique titles found:', this.extractedTitles.size);
+                
+                // Imprimir todos los títulos encontrados
+                console.log('Títulos encontrados:', 
+                    Array.from(this.extractedTitles).sort()
+                );
+                
+                resolve();
+            });
+        });
+    }
+}
+
+async function main() {
+    const url = process.argv[2];
+    if (!url) {
+        console.error('Please provide a URL as a command-line argument.');
+        process.exit(1);
+    }
+
+    const scraper = new WebScraper();
+    await scraper.scrape(url);
+}
+
+main().catch(console.error);
 // *********************************Scrpapeer sin footer y nav ***************************************************
 // import { mkdir, writeFile } from 'fs/promises';
 // import { dirname } from 'node:path';
