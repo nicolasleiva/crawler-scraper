@@ -1,6 +1,6 @@
-# Web Scraper con Playwright y Node.js
+# Web Scraper con Crawler, cheerio y Node.js
 
-Este proyecto es un script de web scraping que utiliza la biblioteca Playwright para navegar a través de páginas web y extraer texto. El script navega a una URL proporcionada, extrae todo el texto de la página y lo guarda en un archivo de texto. Luego, el script visita todas las páginas a las que se enlaza desde la página inicial y repite el proceso.
+Este proyecto es un script de web scraping que utiliza la biblioteca crawler y cheerio para navegar a través de páginas web y extraer texto. El script navega a una URL proporcionada, extrae todo el texto de la página y lo guarda en un archivo de texto. Luego, el script visita todas las páginas a las que se enlaza desde la página inicial y repite el proceso.
 
 ## Requisitos
 
@@ -12,13 +12,13 @@ Este proyecto es un script de web scraping que utiliza la biblioteca Playwright 
 Primero, clona este repositorio a tu máquina local:
 
 ```
-git clone https://github.com/JudiniLabs/scrapping
+https://github.com/nicolasleiva/crawler-scraper/
 ```
 
 Luego, navega al directorio del proyecto:
 
 ```
-cd scrapping
+cd crawler-scraper
 ```
 
 Instala las dependencias necesarias con npm:
@@ -49,4 +49,4 @@ Ten en cuenta que este script puede no funcionar bien con todas las páginas web
 
 ## Licencia
 
-Este proyecto está hecho con amor por CHATGPT :heart:
+Este proyecto está hecho con amor por Nico :heart:
